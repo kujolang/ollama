@@ -1,59 +1,171 @@
 # Native Ollama client. The default transport is the Kujo http_request builtin.
 
-func get(obj, key, fallback) { if type(obj) == "dict" && has_key(obj, key) { return obj[key] }; return fallback }
-func trim_slash(value) { result := trim(value); if ends_with(result, "/") { return substring(result, 0, len(result) - 1) }; return result }
-func host_of(url) { parts := split(url, "/"); if len(parts) >= 3 { return lower(parts[2]) }; return "" }
-func is_cloud_host(host) { return host == "ollama.com" || ends_with(host, ".ollama.com") }
-func validate_host(url, allow_insecure_localhost) {
-	if type(url) != "string" || trim(url) == "" { return {"ok": false, "error": "Ollama host must be a non-empty URL."} }
-	value := trim_slash(url); low := lower(value)
-	if contains(value, "@") || contains(value, "?") || contains(value, "#") || contains(value, "\r") || contains(value, "\n") { return {"ok": false, "error": "Ollama host must not contain credentials, query, fragment, or control characters."} }
-	parts := split(value, "/"); if len(parts) < 3 || trim(parts[2]) == "" { return {"ok": false, "error": "Ollama host must include a hostname."} }
-	authority_host := host_of(value); localhost := authority_host == "localhost" || starts_with(authority_host, "localhost:") || authority_host == "127.0.0.1" || starts_with(authority_host, "127.0.0.1:")
-	if starts_with(low, "https://") { return {"ok": true, "host": value} }
-	if starts_with(low, "http://") && localhost && allow_insecure_localhost { return {"ok": true, "host": value} }
-	return {"ok": false, "error": "Remote Ollama hosts must use HTTPS; localhost HTTP requires allow_insecure_localhost=true."}
+func get(obj,key,fallback) {
+    if type(obj) == "dict" && has_key(obj,key) { return obj[key] }
+    return fallback
 }
+
+func endpoint(value,allow_local) {
+    if type(value) != "string" { return "" }
+    url := trim(value)
+    if regex_match(url,"[\\x00-\\x20\\x7f@?#\\\\]") { return "" }
+    if !regex_match(lower(url),"^https?://(?:[a-z0-9][a-z0-9.-]*|\\[[0-9a-f:.]+\\])(?::[0-9]{1,5})?(?:/[a-z0-9._~/-]*)?$") { return "" }
+    parts := split(url,"/")
+    for part in parts { if part == "." || part == ".." { return "" } }
+    authority := lower(parts[2])
+    port := regex_find_all(authority,":[0-9]{1,5}$")
+    if len(port) > 0 {
+        number := to_int(substring(port[0],1,len(port[0])))
+        if number < 1 || number > 65535 { return "" }
+    }
+    if lower(parts[0]) != "https:" {
+        if allow_local != true || !regex_match(authority,"^(?:localhost|127\\.0\\.0\\.1)(?::[0-9]{1,5})?$") { return "" }
+    }
+    return regex_replace(url,"/+$","")
+}
+
+func cloud(base) {
+    if !starts_with(lower(base),"https://") { return false }
+    authority := lower(split(base,"/")[2])
+    return authority == "ollama.com" || authority == "ollama.com:443"
+}
+
 func create_client_impl(config) {
-	if type(config) != "dict" { config := {} }
-	host := trim_slash(get(config, "host", "http://localhost:11434")); allow_local := get(config, "allow_insecure_localhost", true)
-	check := validate_host(host, allow_local); api_key := get(config, "api_key", null)
-	if type(api_key) == "null" && is_cloud_host(host_of(host)) { api_key := env("OLLAMA_API_KEY") }
-	if type(api_key) != "string" { api_key := "" }
-	return {"host": host, "api_key": api_key, "timeout": get(config, "timeout", 60.0), "transport": get(config, "transport", null), "allow_insecure_localhost": allow_local, "validation_error": get(check, "error", ""), "cloud": is_cloud_host(host_of(host))}
+    allow_local := get(config,"allow_insecure_localhost",true)
+    host := endpoint(get(config,"host","http://localhost:11434"),allow_local)
+    key := get(config,"api_key",null)
+    if key == null && cloud(host) { key = env("OLLAMA_API_KEY") }
+    if type(key) != "string" { key = "" }
+    error := ""
+    if host == "" { error = "Ollama requires HTTPS or an allowed localhost HTTP endpoint." }
+    return {
+        "host":host,"api_key":key,"timeout":get(config,"timeout",60.0),"transport":get(config,"transport",null),
+        "allow_insecure_localhost":allow_local,"validation_error":error,"cloud":cloud(host),
+    }
 }
+
 func default_client() { return create_client_impl({}) }
-func redact(value, secret) { if type(value) == "string" && type(secret) == "string" && secret != "" { return replace(value, secret, "[REDACTED]") }; return value }
-func native_headers(client) { headers := {"Content-Type": "application/json"}; if get(client, "cloud", false) && get(client, "api_key", "") != "" { headers["Authorization"] := "Bearer " + client["api_key"] }; return headers }
-func transport_for(client) { if type(get(client, "transport", null)) == "function" { return client["transport"] }; return http_request }
-func request(client, method, path, payload, stream) {
-	if get(client, "validation_error", "") != "" { return Err(client["validation_error"]) }
-	body := ""; if type(payload) == "dict" { body := to_json(payload) }
-	options := {"method": method, "timeout": get(client, "timeout", 60.0), "_headers": native_headers(client)}
-	if body != "" { options["_body"] := body }; if stream { options["stream"] := true }
-	transport := transport_for(client)
-	return transport(client["host"] + path, options)
+
+func redact(text, key) {
+    if type(text) == "string" && key != "" { return replace(text, key, "[REDACTED]") }
+    return text
 }
-func response_error(operation, response, client) {
-	status := get(response, "_status", get(response, "status", 0)); body := get(response, "_body", get(response, "body", ""))
-	parsed := null; try { parsed = parse_json(body) } except err { parsed = {"error": body} }
-	message := get(parsed, "error", "Ollama request failed"); if type(message) == "dict" { message := get(message, "message", get(message, "error", "Ollama request failed")) }
-	return {"ok": false, "operation": operation, "status_code": status, "message": redact(to_string(message), get(client, "api_key", "")), "error_body": redact(body, get(client, "api_key", "")), "endpoint": client["host"]}
+
+func redact_value(value, key) {
+    if key == "" { return value }
+    if type(value) == "string" { return redact(value,key) }
+    if type(value) != "dict" && type(value) != "array" { return value }
+    encoded := to_json(value)
+    key_literal := to_json(key)
+    if contains(encoded,substring(key_literal,1,len(key_literal)-1)) == 0 { return value }
+    // Inspect JSON text tokens so numbers and nested structure keep their types.
+    pattern := "\"(?:[^\"\\\\]|\\\\.)*\""
+    literals := regex_split(encoded,pattern)
+    tokens := regex_find_all(encoded,pattern)
+    output := range(0,2*len(tokens)+1)
+    for index in range(0,len(tokens)) {
+        output[2*index] = literals[index]
+        output[2*index+1] = to_json(redact(parse_json(tokens[index]),key))
+    }
+    output[2*len(tokens)] = literals[len(tokens)]
+    return parse_json(join(output,""))
 }
-func finish_response(operation, response, client) {
-	status := get(response, "_status", get(response, "status", 0)); body := get(response, "_body", get(response, "body", ""))
-	if status < 200 || status > 299 { return response_error(operation, response, client) }
-	parsed := null; try { parsed = parse_json(body) } except err { return {"ok": false, "operation": operation, "status_code": status, "message": "Malformed Ollama JSON response.", "error_body": "", "endpoint": client["host"]} }
-	return {"ok": true, "operation": operation, "status_code": status, "data": parsed}
+
+func redact_wire(text, key) {
+    if key == "" || type(text) != "string" { return text }
+    if contains(text,key) == 0 && contains(text,"\\") == 0 { return text }
+    // Parse JSON strings before redaction so escaped credential values cannot
+    // surface when a consumer decodes the raw response.
+    try {
+        data := parse_json(text)
+        safe_data := redact_value(data,key)
+        if safe_data != data { return to_json(safe_data) }
+    } except error { }
+    encoded_key := to_json(key)
+    escaped_key := substring(encoded_key,1,len(encoded_key)-1)
+    return redact(redact(text,escaped_key),key)
 }
-func call(client, operation, method, path, payload) {
-	result := request(client, method, path, payload, false)
-	match result {
-		case Ok(response): { return finish_response(operation, response, client) }
-		case Err(error): { return {"ok": false, "operation": operation, "status_code": 0, "message": redact(to_string(error), get(client, "api_key", "")), "error_body": "", "endpoint": client["host"]} }
-	}
+
+func request(client,method,path,payload,stream) {
+    host := endpoint(get(client,"host",""),get(client,"allow_insecure_localhost",true))
+    if host == "" { return Err("Ollama requires HTTPS or an allowed localhost HTTP endpoint.") }
+    if type(path) != "string" || !regex_match(path,"^/[a-zA-Z0-9._~/-]+$") || starts_with(path,"//") {
+        return Err("Ollama request path must be relative to the configured endpoint.")
+    }
+    for part in split(path,"/") { if part == "." || part == ".." { return Err("Ollama request path contains a dot segment.") } }
+    timeout := get(client,"timeout",60.0)
+    if (type(timeout) != "int" && type(timeout) != "float") || timeout <= 0 || timeout-timeout != 0 {
+        return Err("Ollama timeout must be a positive finite number.")
+    }
+    headers := {"Content-Type":"application/json"}
+    if cloud(host) {
+        key := get(client,"api_key","")
+        if type(key) != "string" || regex_match(key,"[\\x00-\\x20\\x7f]") { return Err("Ollama API key must be a valid bearer value.") }
+        if key != "" { headers["Authorization"] := "Bearer "+key }
+    }
+    transport := get(client,"transport",null)
+    if type(transport) != "function" { transport = http_request }
+    options := {"method":method,"timeout":timeout,"redirects":"none","max_response_bytes":8388608,"_headers":headers}
+    if type(payload) == "dict" && method != "GET" { options["_body"] := to_json(payload) }
+    if stream { options["stream"] := true }
+    return transport(host+path,options)
 }
-func with_default(value, operation, method, path) { return call(default_client(), operation, method, path, value) }
+
+func error_message(data,fallback) {
+    problem := get(data,"error",fallback)
+    if type(problem) == "dict" { problem = get(problem,"message",get(problem,"error",fallback)) }
+    if type(problem) != "string" || problem == "" { return fallback }
+    return problem
+}
+
+func failure(operation,status,message,body,client) {
+    key := get(client,"api_key","")
+    return {
+        "ok":false,"operation":operation,"status_code":status,"message":redact(message,key),
+        "error_body":redact_wire(body,key),"endpoint":get(client,"host",""),
+    }
+}
+
+func response_status(response) {
+    status := get(response,"_status",get(response,"status",0))
+    if type(status) != "int" || status < 100 || status > 599 { return 0 }
+    return status
+}
+
+func finish_response(operation,response,client) {
+    status := response_status(response)
+    body := get(response,"_body",get(response,"body",""))
+    if status == 0 { return failure(operation,0,"Ollama returned an invalid HTTP status.","",client) }
+    if type(body) != "string" || byte_length(body) > 8388608 {
+        return failure(operation,status,"Ollama returned an invalid or oversized response body.","",client)
+    }
+    parsed := null
+    try { parsed := parse_json(body) } except error { parsed := null }
+    if status < 200 || status > 299 || (type(parsed) == "dict" && has_key(parsed,"error")) {
+        fallback := "Ollama request failed."
+        if parsed == null && body != "" { fallback = redact_wire(body,get(client,"api_key","")) }
+        return failure(operation,status,error_message(parsed,fallback),body,client)
+    }
+    if type(parsed) == "dict" { return {"ok":true,"operation":operation,"status_code":status,"data":redact_value(parsed,get(client,"api_key",""))} }
+    if trim(body) == "" && (operation == "copy" || operation == "delete") {
+        return {"ok":true,"operation":operation,"status_code":status,"data":null}
+    }
+    return failure(operation,status,"Malformed Ollama JSON response.","",client)
+}
+
+func call(client,operation,method,path,payload) {
+    if type(payload) == "dict" && has_key(payload,"stream") == 0 &&
+        (operation == "chat" || operation == "generate" || operation == "pull" || operation == "push" || operation == "create") {
+        payload["stream"] := false
+    }
+    match request(client,method,path,payload,false) {
+        case Ok(response): { return finish_response(operation,response,client) }
+        case Err(error): { return failure(operation,0,to_string(error),"",client) }
+        case other: { return failure(operation,0,"Ollama transport must return a Result.","",client) }
+    }
+}
+
+func with_default(value,operation,method,path) { return call(default_client(),operation,method,path,value) }
 
 export create_client := create_client_impl
 export request_native := request
@@ -85,16 +197,94 @@ export client_push := func(client, options) { return call(client, "push", "POST"
 export client_create_model := func(client, options) { return call(client, "create", "POST", "/api/create", options) }
 export client_copy_model := func(client, source, destination) { return call(client, "copy", "POST", "/api/copy", {"source": source, "destination": destination}) }
 export client_delete_model := func(client, model) { return call(client, "delete", "DELETE", "/api/delete", {"model": model}) }
-func stream_events(chunks, body) {
-	combined := ""; if type(chunks) == "array" { for chunk in chunks { if type(chunk) == "string" { combined = combined + chunk } } } else { combined = body }
-	events := []; for line in split(combined, "\n") { if trim(line) == "" { continue }; frame := null; try { frame = parse_json(trim(line)) } except err { return {"ok": false, "error": "Malformed Ollama NDJSON frame."} }; events = concat(events, [frame]) }
-	return {"ok": true, "events": events}
+
+func stream_events(chunks,body) {
+    failed := {"ok":false,"error":"Malformed or oversized Ollama NDJSON stream."}
+    combined := body
+    if type(chunks) == "array" && len(chunks) > 0 {
+        if len(chunks) > 65536 { return failed }
+        size := 0
+        for chunk in chunks {
+            if type(chunk) != "string" { return failed }
+            size = size+byte_length(chunk)
+            if size > 8388608 { return failed }
+        }
+        combined = join(chunks,"")
+    }
+    if type(combined) != "string" || byte_length(combined) > 8388608 { return failed }
+    lines := split(combined,"\n")
+    if len(lines) > 65536 { return failed }
+    events := range(0,len(lines))
+    count := 0
+    for raw in lines {
+        line := trim(raw)
+        if line == "" { continue }
+        frame := null
+        try { frame := parse_json(line) } except error { return failed }
+        if type(frame) != "dict" { return failed }
+        events[count] = frame
+        count = count+1
+    }
+    return {"ok":true,"events":slice(events,0,count)}
 }
+
+func stream_summary(events) {
+    parts := range(0,len(events))
+    thoughts := range(0,len(events))
+    tool_groups := range(0,len(events))
+    final := {}
+    finished := false
+    for index in range(0,len(events)) {
+        frame := events[index]
+        if has_key(frame,"error") {
+            return {"ok":false,"message":error_message(frame,"Ollama streamed an error.")}
+        }
+        if finished { return {"ok":false,"message":"Ollama sent data after finishing the stream."} }
+        message := get(frame,"message",{})
+        value := get(message,"content","")
+        thought := get(message,"thinking","")
+        parts[index] = ""
+        thoughts[index] = ""
+        if type(value) == "string" { parts[index] = value }
+        if type(thought) == "string" { thoughts[index] = thought }
+        calls := get(message,"tool_calls",[])
+        if type(calls) != "array" { calls = [] }
+        tool_groups[index] = calls
+        finished = get(frame,"done",false) == true
+        final = frame
+    }
+    if !finished { return {"ok":false,"message":"Ollama stream ended before the final done frame."} }
+    return {"ok":true,"output_text":join(parts,""),"thinking":join(thoughts,""),"tool_calls":flatten(tool_groups),"final":final}
+}
+
+func client_stream(client,options) {
+    payload := options
+    if type(payload) != "dict" { payload = {} }
+    payload["stream"] := true
+    match request(client,"POST","/api/chat",payload,true) {
+        case Err(error): { return failure("chat_stream",0,to_string(error),"",client) }
+        case Ok(response): {
+            status := response_status(response)
+            if status < 200 || status > 299 { return finish_response("chat_stream",response,client) }
+            parsed := stream_events(get(response,"_stream_chunks",null),get(response,"_body",get(response,"body","")))
+            if !parsed["ok"] { return parsed }
+            events := parsed["events"]
+            summary := stream_summary(events)
+            if !summary["ok"] { return failure("chat_stream",status,summary["message"],"",client) }
+            key := get(client,"api_key","")
+            safe_text := redact(summary["output_text"],key)
+            safe_thought := redact(summary["thinking"],key)
+            safe_events := redact_value(events,key)
+            if safe_text != summary["output_text"] || safe_thought != summary["thinking"] { safe_events = [] }
+            return {"ok":true,"events":safe_events,"output_text":safe_text,"final":redact_value(summary["final"],key)}
+        }
+        case other: { return failure("chat_stream",0,"Ollama transport must return a Result.","",client) }
+    }
+}
+
 export parse_stream := stream_events
-export client_chat_stream := func(client, options) {
-	request_result := request(client, "POST", "/api/chat", options, true)
-	match request_result {
-		case Err(error): { return {"ok": false, "message": redact(to_string(error), get(client, "api_key", ""))} }
-		case Ok(response): { status := get(response, "_status", 0); if status < 200 || status > 299 { return response_error("chat_stream", response, client) }; parsed := stream_events(get(response, "_stream_chunks", null), get(response, "_body", "")); if !parsed["ok"] { return parsed }; text := ""; last := {}; for event in parsed["events"] { last = event; message := get(event, "message", {}); content := get(message, "content", ""); if type(content) == "string" { text = text + content } }; return {"ok": true, "events": parsed["events"], "output_text": text, "final": last} }
-	}
-}
+export client_chat_stream := client_stream
+export ollama_endpoint := endpoint
+export ollama_cloud := cloud
+export ollama_stream_summary := stream_summary
+export ollama_error_message := error_message

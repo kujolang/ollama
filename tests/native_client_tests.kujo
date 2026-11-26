@@ -35,3 +35,52 @@ test "native errors redact credentials" {
 	result := client_chat(client, {"model": "m", "messages": []})
 	assert_false(result["ok"]); assert_equal(contains(result["message"], "top-secret"), 0); assert_equal(contains(result["error_body"], "top-secret"), 0)
 }
+
+test "native sanitizes official cloud data and scopes authorization to the exact origin" {
+    transport := func(url,options) {
+        assert_equal(options["redirects"],"none")
+        assert_equal(options["max_response_bytes"],8388608)
+        assert_false(parse_json(options["_body"])["stream"])
+        return Ok({"_status":200,"_body":"{\"message\":{\"content\":\"fixture-\\u0073ecret\"},\"done\":true}"})
+    }
+    cloud := create_client({"host":"https://ollama.com:443/","api_key":"fixture-secret","transport":transport})
+    result := client_chat(cloud,{"model":"fixture"})
+    assert_true(result["ok"])
+    assert_equal(result["data"]["message"]["content"],"[REDACTED]")
+    for endpoint in ["https://sub.ollama.com","https://ollama.com:8443","http://127.0.0.1:11434"] {
+        private := create_client({"host":endpoint,"api_key":"fixture-secret","transport":func(url,options) {
+            assert_equal(has_key(options["_headers"],"Authorization"),0)
+            return Ok({"_status":200,"_body":"{}"})
+        }})
+        assert_true(client_chat(private,{})["ok"])
+    }
+    assert_true(create_client({"host":"http://localhost:11434","allow_insecure_localhost":false})["validation_error"] != "")
+    assert_true(create_client({"host":"https://ollama.com:65536"})["validation_error"] != "")
+}
+
+test "native copy and delete accept successful responses without a body" {
+    client := create_client({"transport":func(url,options) { return Ok({"_status":200,"_body":""}) }})
+    assert_true(client_copy_model(client,"first","second")["ok"])
+    assert_true(client_delete_model(client,"first")["ok"])
+    assert_false(client_chat(client,{})["ok"])
+}
+
+test "native stream handles body fallback and rejects interrupted or in-band error receipts" {
+    transport := func(url,options) {
+        assert_true(parse_json(options["_body"])["stream"])
+        return Ok({"_status":200,"_stream_chunks":[],"_body":"{\"message\":{\"content\":\"fixture-\",\"thinking\":\"fixture-\"}}\r\n{\"message\":{\"content\":\"secret\",\"thinking\":\"secret\"},\"done\":true}"})
+    }
+    client := create_client({"host":"https://ollama.com","api_key":"fixture-secret","transport":transport})
+    result := client_chat_stream(client,{})
+    assert_true(result["ok"])
+    assert_equal(result["output_text"],"[REDACTED]")
+    assert_equal(result["events"],[])
+    interrupted := create_client({"transport":func(url,options) { return Ok({"_status":200,"_body":"{\"message\":{\"content\":\"partial\"}}\n"}) }})
+    assert_false(client_chat_stream(interrupted,{})["ok"])
+    failing := create_client({"api_key":"fixture-secret","transport":func(url,options) { return Ok({"_status":200,"_body":"{\"error\":\"fixture-secret failed\"}\n"}) }})
+    result = client_chat_stream(failing,{})
+    assert_false(result["ok"])
+    assert_equal(result["message"],"[REDACTED] failed")
+    assert_false(parse_stream([7],"")["ok"])
+    assert_false(parse_stream([],"not-ndjson")["ok"])
+}
