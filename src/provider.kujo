@@ -1,23 +1,347 @@
-# Descriptor and semantic hooks for Kujo AI SDK provider-driver 1.0.0.
-func get(obj, key, fallback) { if type(obj) == "dict" && has_key(obj, key) { return obj[key] }; return fallback }
-func provider_impl(config) {
-	if type(config) != "dict" { config := {} }; host := get(config, "host", "http://localhost:11434")
-	return {"name": "ollama", "base_url": host, "chat_path": "/api/chat", "embeddings_path": "/api/embed", "api_key_env": "OLLAMA_API_KEY", "default_model": get(config, "model", ""), "allow_insecure_localhost": true, "capabilities": {"streaming": true, "tool_calls": true, "json_mode": true, "embeddings": true}, "driver": driver()}
+# Descriptor and semantic hooks for Kujo AI SDK Provider Driver 1.0.0.
+from src.ollama import ollama_endpoint, ollama_cloud, ollama_stream_summary, ollama_error_message
+from src.ollama import parse_stream
+from src.openai_compatible_driver import openai_compatible_driver, openai_encode_chat, openai_encode_embeddings
+from src.ai_sdk import normalize_non_stream_success, normalize_stream_success
+
+func get(value,key,fallback) {
+    if type(value) == "dict" && has_key(value,key) { return value[key] }
+    return fallback
 }
-func describe(provider) { return {"id": "ollama-native", "protocol": "ollama-api", "auth": {"mode": "optional-bearer", "allow_anonymous": true}, "capabilities": provider["capabilities"]} }
-func validate(provider) { if type(provider) != "dict" || get(provider, "base_url", "") == "" { return {"ok": false, "errors": [{"field": "base_url", "message": "Ollama provider requires a host."}] } }; return {"ok": true, "errors": []} }
-func encode_messages(messages) { result := []; for message in messages { item := {"role": get(message, "role", "user"), "content": get(message, "content", "")}; if has_key(message, "name") { item["name"] := message["name"] }; if has_key(message, "tool_calls") { item["tool_calls"] := message["tool_calls"] }; result := push(result, item) }; return result }
-func encode_chat(context) { options := context["resolved_options"]; payload := {"model": get(options, "model", get(context["provider"], "default_model", "")), "messages": context["messages"], "stream": get(options, "stream", false)}; for key in ["tools", "format", "think", "options", "keep_alive", "logprobs", "top_logprobs"] { if has_key(options, key) { payload[key] := options[key] } }; return {"url": context["provider"]["base_url"] + "/api/chat", "method": "POST", "headers": {"Content-Type": "application/json"}, "protected_headers": ["Content-Type"], "body": to_json(payload), "stream_mode": payload["stream"]} }
-func usage(data) { input := get(data, "prompt_eval_count", 0); output := get(data, "eval_count", 0); return {"input_tokens": input, "output_tokens": output, "total_tokens": input + output} }
-func decode_chat(context) { data := context["data"]; message := get(data, "message", {}); input := get(data, "prompt_eval_count", 0); output := get(data, "eval_count", 0); return {"ok": true, "request_id": "", "model": get(data, "model", context["fallback_model"]), "output_text": get(message, "content", ""), "finish_reason": get(data, "done_reason", "stop"), "tool_calls": get(message, "tool_calls", []), "usage": {"input_tokens": input, "output_tokens": output, "total_tokens": input + output}, "raw_provider": data} }
-func decode_error(context) { data := context["data"]; if type(data) != "dict" || !has_key(data, "error") { return {"ok": false, "matched": false} }; return {"ok": false, "matched": true, "category": "provider", "message": get(data, "error", "Ollama error"), "provider_code": "ollama_error", "raw_provider": data} }
-func parse_stream(chunks, body) { combined := ""; if type(chunks) == "array" { for c in chunks { combined = combined + c } } else { combined = body }; events := []; for line in split(combined, "\n") { if trim(line) == "" { continue }; frame := null; try { frame = parse_json(trim(line)) } except err { return {"ok": false} }; events = concat(events, [frame]) }; return {"ok": true, "events": events} }
-func decode_stream(context) { combined := ""; chunks := get(context, "chunks", null); if type(chunks) == "array" { for c in chunks { combined = combined + c } } else { combined = get(context, "body_text", "") }; text := ""; last := {}; for line in split(combined, "\n") { if trim(line) == "" { continue }; frame := null; try { frame = parse_json(trim(line)) } except err { return {"ok": false} }; last = frame; text = text + get(get(frame, "message", {}), "content", "") }; input := get(last, "prompt_eval_count", 0); output := get(last, "eval_count", 0); return {"ok": true, "request_id": "", "model": get(last, "model", context["fallback_model"]), "output_text": text, "finish_reason": get(last, "done_reason", "stop"), "tool_calls": get(get(last, "message", {}), "tool_calls", []), "usage": {"input_tokens": input, "output_tokens": output, "total_tokens": input + output}, "raw_provider": {"native_stream": true}} }
-func encode_embeddings(context) { return {"url": context["provider"]["base_url"] + "/api/embed", "method": "POST", "headers": {"Content-Type": "application/json"}, "protected_headers": ["Content-Type"], "body": to_json({"model": context["resolved_options"]["model"], "input": context["input"]}), "stream_mode": false} }
-func decode_embeddings(context) { data := context["data"]; values := []; index := 0; for vector in get(data, "embeddings", []) { values := push(values, {"index": index, "vector": vector}); index := index + 1 }; return {"ok": true, "model": get(data, "model", context["fallback_model"]), "embeddings": values, "usage": {"input_tokens": 0, "total_tokens": 0}, "raw_provider": data} }
-func driver() { return {"contract": "ai-sdk-provider-driver", "version": "1.0.0", "id": "ollama-native", "describe": describe, "validate": validate, "encode_chat": encode_chat, "decode_chat": decode_chat, "decode_error": decode_error, "decode_stream": decode_stream, "encode_embeddings": encode_embeddings, "decode_embeddings": decode_embeddings} }
-export ollama_provider := provider_impl
+
+func provider_config(config,compatible) {
+    allow_local := get(config,"allow_insecure_localhost",true)
+    base := ollama_endpoint(get(config,"host","http://localhost:11434"),allow_local)
+    credential_env := ""
+    if ollama_cloud(base) { credential_env = "OLLAMA_API_KEY" }
+    result := {
+        "name":"ollama","base_url":base,"chat_path":"/api/chat","embeddings_path":"/api/embed",
+        "api_key_env":credential_env,"default_model":get(config,"model",""),
+        "allow_insecure_localhost":allow_local,"package_provider":true,"allow_anonymous":credential_env == "",
+        "capabilities":{"streaming":true,"tool_calls":true,"structured_output":true,"json_mode":true,"json_schema":true,"embeddings":true},
+    }
+    if compatible {
+        result["name"] = "ollama-openai-compatible"
+        if base != "" { result["base_url"] = base+"/v1" }
+        result["chat_path"] = "/chat/completions"
+        result["embeddings_path"] = "/embeddings"
+        result["driver"] := compatible_driver()
+    } else {
+        result["driver"] := driver()
+    }
+    return result
+}
+
+func native_provider(config) { return provider_config(config,false) }
+func compatible_provider(config) { return provider_config(config,true) }
+
+func provider_description(provider,id,protocol) {
+    return {
+        "id":id,"protocol":protocol,
+        // Apply the bearer ourselves only for the Ollama cloud origin.
+        "auth":{"mode":"optional-bearer","allow_anonymous":provider["allow_anonymous"]},
+        "capabilities":provider["capabilities"],
+    }
+}
+
+func validate(provider,endpoint,field) {
+    base := endpoint(field(provider,"base_url",""),field(provider,"allow_insecure_localhost",true))
+    if base == "" {
+        return {"ok":false,"errors":[{"field":"base_url","message":"Ollama requires HTTPS or an allowed localhost HTTP endpoint."}]}
+    }
+    return {"ok":true,"errors":[]}
+}
+
+func scoped_credential(context,is_cloud,field) {
+    if !is_cloud(context["provider"]["base_url"]) { return "" }
+    return field(context,"credential","")
+}
+
+func descriptor(context,path,payload,stream,is_cloud,field) {
+    headers := {"Content-Type":"application/json"}
+    key := scoped_credential(context,is_cloud,field)
+    if key != "" { headers["Authorization"] := "Bearer "+key }
+    if stream { headers["Accept"] := "application/x-ndjson" }
+    return {
+        "url":context["provider"]["base_url"]+path,"method":"POST","headers":headers,
+        "protected_headers":["Authorization","Content-Type"],"body":to_json(payload),"stream_mode":stream,
+    }
+}
+
+func encode_chat(context,is_cloud,field,describe_request) {
+    options := field(context,"options",{})
+    resolved := context["resolved_options"]
+    prepared := field(context,"payload",{})
+    payload := {
+        "model":field(prepared,"model",field(resolved,"model",context["provider"]["default_model"])),
+        "messages":field(prepared,"messages",context["messages"]),
+        "stream":field(prepared,"stream",field(resolved,"stream",false)),
+    }
+    for key in ["tools","format","think","keep_alive","logprobs","top_logprobs"] {
+        if has_key(options,key) { payload[key] := options[key] }
+        else if has_key(prepared,key) { payload[key] := prepared[key] }
+        else if has_key(resolved,key) { payload[key] := resolved[key] }
+    }
+    if has_key(payload,"format") == 0 {
+        format := field(prepared,"response_format",field(options,"response_format",{}))
+        if field(format,"type","") == "json_object" { payload["format"] := "json" }
+        if field(format,"type","") == "json_schema" { payload["format"] := field(field(format,"json_schema",{}),"schema",{}) }
+    }
+    generation := field(options,"options",field(resolved,"options",{}))
+    if type(generation) != "dict" { return null }
+    maximum := field(prepared,"max_tokens",field(resolved,"max_tokens",null))
+    if type(maximum) == "int" && maximum > 0 {
+        predicted := field(generation,"num_predict",null)
+        if type(predicted) != "int" || predicted <= 0 || predicted > maximum { generation["num_predict"] := maximum }
+    }
+    for key in ["temperature","top_p","seed","stop"] {
+        if has_key(generation,key) { continue }
+        if has_key(prepared,key) { generation[key] := prepared[key] }
+        else if has_key(options,key) { generation[key] := options[key] }
+        else if has_key(resolved,key) { generation[key] := resolved[key] }
+    }
+    if len(keys(generation)) > 0 { payload["options"] := generation }
+    return describe_request(context,"/api/chat",payload,payload["stream"],is_cloud,field)
+}
+
+func token_count(value) {
+    if type(value) == "int" && value >= 0 && value <= 2147483647 { return value }
+    return 0
+}
+
+func usage(data,field,count) {
+    input := count(field(data,"prompt_eval_count",null))
+    output := count(field(data,"eval_count",null))
+    result := {"input_tokens":input,"output_tokens":output,"total_tokens":input+output}
+    cached := field(data,"prompt_eval_cached_count",null)
+    if type(cached) == "int" && cached >= 0 { result["cached_input_tokens"] := cached }
+    return result
+}
+
+func decode_chat(context,field,account,count) {
+    data := field(context,"data",null)
+    message := field(data,"message",null)
+    if type(message) != "dict" || has_key(data,"error") || field(data,"done",true) != true { return {"ok":false} }
+    content := field(message,"content","")
+    tools := field(message,"tool_calls",[])
+    if content == null { content = "" }
+    if tools == null { tools = [] }
+    if type(content) != "string" || type(tools) != "array" { return {"ok":false} }
+    return {
+        "ok":true,"request_id":field(data,"id",""),"model":field(data,"model",field(context,"fallback_model","")),
+        "output_text":content,"finish_reason":field(data,"done_reason","stop"),"tool_calls":tools,
+        "usage":account(data,field,count),"raw_provider":data,
+    }
+}
+
+func decode_stream(context,field,parse,summarize,account,count) {
+    parsed := parse(field(context,"chunks",null),field(context,"body_text",""))
+    if !parsed["ok"] { return {"ok":false} }
+    summary := summarize(parsed["events"])
+    if !summary["ok"] { return {"ok":false} }
+    final := summary["final"]
+    return {
+        "ok":true,"request_id":field(final,"id",""),"model":field(final,"model",field(context,"fallback_model","")),
+        "output_text":summary["output_text"],"finish_reason":field(final,"done_reason","stop"),"tool_calls":summary["tool_calls"],
+        "usage":account(final,field,count),
+        "raw_provider":{"native_stream":true,"thinking":summary["thinking"],"final":final},
+    }
+}
+
+func decode_error(context,field,message_for) {
+    data := field(context,"data",null)
+    if type(data) != "dict" || has_key(data,"error") == 0 { return {"ok":false,"matched":false} }
+    status := field(context,"status_code",0)
+    category := "provider"
+    if status == 401 || status == 403 { category = "auth" }
+    return {
+        "ok":false,"matched":true,"category":category,"message":message_for(data,"Ollama request failed."),
+        "provider_code":field(data["error"],"code","ollama_error"),"raw_provider":data,
+    }
+}
+
+func encode_embeddings(context,is_cloud,field,describe_request) {
+    options := field(context,"options",{})
+    resolved := context["resolved_options"]
+    prepared := field(context,"payload",{})
+    payload := {"model":field(prepared,"model",resolved["model"]),"input":context["input"]}
+    for key in ["truncate","options","keep_alive","dimensions"] {
+        if has_key(options,key) { payload[key] := options[key] }
+        else if has_key(prepared,key) { payload[key] := prepared[key] }
+        else if has_key(resolved,key) { payload[key] := resolved[key] }
+    }
+    return describe_request(context,"/api/embed",payload,false,is_cloud,field)
+}
+
+func decode_embeddings(context,field,count) {
+    data := field(context,"data",null)
+    vectors := field(data,"embeddings",null)
+    if type(vectors) != "array" || len(vectors) == 0 { return {"ok":false} }
+    values := range(0,len(vectors))
+    width := 0
+    for index in range(0,len(vectors)) {
+        vector := vectors[index]
+        if type(vector) != "array" || len(vector) == 0 { return {"ok":false} }
+        if index == 0 { width = len(vector) }
+        if len(vector) != width { return {"ok":false} }
+        for number in vector {
+            if (type(number) != "float" && type(number) != "int") || number-number != 0 { return {"ok":false} }
+        }
+        values[index] = {"index":index,"vector":vector}
+    }
+    input := count(field(data,"prompt_eval_count",null))
+    return {"ok":true,"model":field(data,"model",field(context,"fallback_model","")),"embeddings":values,"usage":{"input_tokens":input,"total_tokens":input},"raw_provider":data}
+}
+
+func driver() {
+    field := get
+    endpoint := ollama_endpoint
+    is_cloud := ollama_cloud
+    parse := parse_stream
+    summarize := ollama_stream_summary
+    message_for := ollama_error_message
+    metadata := provider_description
+    validate_provider := validate
+    describe_request := descriptor
+    chat_encoder := encode_chat
+    chat_decoder := decode_chat
+    error_decoder := decode_error
+    stream_decoder := decode_stream
+    embedding_encoder := encode_embeddings
+    embedding_decoder := decode_embeddings
+    account := usage
+    count := token_count
+    return {
+        "contract":"ai-sdk-provider-driver","version":"1.0.0","id":"ollama-native",
+        "describe":func(provider) { return metadata(provider,"ollama-native","ollama-api") },
+        "validate":func(provider) { return validate_provider(provider,endpoint,field) },
+        "encode_chat":func(context) { return chat_encoder(context,is_cloud,field,describe_request) },
+        "decode_chat":func(context) { return chat_decoder(context,field,account,count) },
+        "decode_error":func(context) { return error_decoder(context,field,message_for) },
+        "decode_stream":func(context) { return stream_decoder(context,field,parse,summarize,account,count) },
+        "encode_embeddings":func(context) { return embedding_encoder(context,is_cloud,field,describe_request) },
+        "decode_embeddings":func(context) { return embedding_decoder(context,field,count) },
+    }
+}
+
+func parse_compatible_sse(chunks, body) {
+    failed := {"ok":false,"events":[],"complete":false}
+    combined := body
+    if type(chunks) == "array" && len(chunks) > 0 {
+        if len(chunks) > 65536 { return failed }
+        size := 0
+        for chunk in chunks {
+            if type(chunk) != "string" { return failed }
+            size = size + byte_length(chunk)
+            if size > 8388608 { return failed }
+        }
+        combined = join(chunks,"")
+    }
+    if type(combined) != "string" || byte_length(combined) > 8388608 { return failed }
+    if contains(combined,"\r") > 0 { combined = replace(replace(combined,"\r\n","\n"),"\r","\n") }
+    blocks := split(combined,"\n\n")
+    if len(blocks) > 65536 { return failed }
+    events := range(0,len(blocks))
+    count := 0
+    complete := false
+    for block in blocks {
+        data := ""
+        if starts_with(block,"data:") && contains(block,"\n") == 0 {
+            data = trim(substring(block,5,len(block)))
+        } else {
+            lines := []
+            for line in split(block,"\n") {
+                if starts_with(line,"data:") { lines = push(lines,substring(line,5,len(line))) }
+            }
+            data = trim(join(lines,"\n"))
+        }
+        if data == "" { continue }
+        if complete { return failed }
+        if data == "[DONE]" { complete = true; continue }
+        parsed := null
+        try { parsed := parse_json(data) } except error { return failed }
+        if type(parsed) != "dict" { return failed }
+        events[count] = parsed
+        count = count + 1
+    }
+    return {"ok":true,"events":slice(events,0,count),"complete":complete}
+}
+
+func decode_compatible_chat(context,field,normalize) {
+    data := field(context,"data",null)
+    choices := field(data,"choices",null)
+    if type(choices) != "array" || len(choices) == 0 || has_key(data,"error") { return {"ok":false} }
+    message := field(choices[0],"message",null)
+    if type(message) != "dict" { return {"ok":false} }
+    result := normalize({"provider":{"name":"ollama-openai-compatible"}},field(context,"status_code",0),data,field(context,"fallback_model",""))
+    if field(message,"tool_calls",null) == null { result["tool_calls"] = [] }
+    result["raw_provider"] = data
+    return result
+}
+
+func decode_compatible_stream(context,field,parse,normalize) {
+    parsed := parse(field(context,"chunks",[]),field(context,"body_text",""))
+    if !parsed["ok"] || !parsed["complete"] || len(parsed["events"]) == 0 { return {"ok":false} }
+    terminal := false
+    for event in parsed["events"] {
+        if has_key(event,"error") { return {"ok":false} }
+        choices := field(event,"choices",[])
+        if type(choices) != "array" { return {"ok":false} }
+        if len(choices) > 0 {
+            reason := field(choices[0],"finish_reason","")
+            if type(reason) == "string" && reason != "" { terminal = true }
+        }
+    }
+    if !terminal { return {"ok":false} }
+    result := normalize({"provider":{"name":"ollama-openai-compatible"}},field(context,"status_code",0),parsed["events"],field(context,"fallback_model",""))
+    result["raw_provider"] = result["raw"]
+    return result
+}
+
+func compatible_driver() {
+    compatible := openai_compatible_driver()
+    compatible["id"] = "ollama-openai-compatible"
+    field := get
+    endpoint := ollama_endpoint
+    is_cloud := ollama_cloud
+    metadata := provider_description
+    validate_provider := validate
+    key_for := scoped_credential
+    chat_encoder := openai_encode_chat
+    embed_encoder := openai_encode_embeddings
+    parse_sse := parse_compatible_sse
+    normalize_chat := normalize_non_stream_success
+    normalize_stream := normalize_stream_success
+    chat_decoder := decode_compatible_chat
+    stream_decoder := decode_compatible_stream
+    compatible["describe"] = func(provider) { return metadata(provider,"ollama-openai-compatible","openai-chat-completions") }
+    compatible["validate"] = func(provider) { return validate_provider(provider,endpoint,field) }
+    compatible["encode_chat"] = func(context) {
+        context["credential"] = key_for(context,is_cloud,field)
+        return chat_encoder(context)
+    }
+    compatible["encode_embeddings"] = func(context) {
+        context["credential"] = key_for(context,is_cloud,field)
+        return embed_encoder(context)
+    }
+    compatible["decode_chat"] = func(context) { return chat_decoder(context,field,normalize_chat) }
+    compatible["decode_stream"] = func(context) { return stream_decoder(context,field,parse_sse,normalize_stream) }
+    return compatible
+}
+
+func encode_messages(messages) {
+    result := []
+    for message in messages {
+        item := {"role":get(message,"role","user"),"content":get(message,"content","")}
+        if has_key(message,"name") { item["name"] := message["name"] }
+        if has_key(message,"tool_calls") { item["tool_calls"] := message["tool_calls"] }
+        result = push(result,item)
+    }
+    return result
+}
+
+export ollama_provider := native_provider
 export ollama_driver := driver
 export encode_messages := encode_messages
 export parse_stream := parse_stream
-export ollama_openai_compatible_provider := func(config) { if type(config) != "dict" { config := {} }; host := get(config, "host", "http://localhost:11434"); return {"name": "ollama-openai-compatible", "base_url": host + "/v1", "chat_path": "/chat/completions", "api_key_env": "OLLAMA_API_KEY", "default_model": get(config, "model", ""), "allow_insecure_localhost": true, "capabilities": {"streaming": true, "tool_calls": true, "json_mode": true, "embeddings": true}} }
+export ollama_openai_compatible_provider := compatible_provider

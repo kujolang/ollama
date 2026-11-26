@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-The early Ollama package provides a native Ollama client plus a native AI SDK provider driver. The package is intentionally experimental and now depends reproducibly on the released AI SDK `v1.1.0`.
+The early Ollama package provides a native Ollama client plus a native AI SDK provider driver. The package is intentionally experimental and now pins AI SDK source commit `f3126dded28102f40d0ddecd50a559105c66f905` for the current source and requires Kujo 1.6.0 or later.
 
 ## Current Ollama API evidence
 
@@ -32,7 +32,7 @@ flowchart TD
 
 ## Public exports and Kennel
 
-`from ollama import chat, generate, embed, create_client` and `from provider import ollama_provider` are package-root compatibility imports. The manifest exports `ollama`, `client`, and `provider`; AI SDK public modules are consumed through its established `src.*` import convention. The immutable dependency is `github:kujolang/ai-sdk@v1.1.0`.
+`from ollama import chat, generate, embed, create_client` and `from provider import ollama_provider` are package-root compatibility imports. The manifest exports `ollama`, `client`, and `provider`; AI SDK public modules are consumed through its established `src.*` import convention. Kennel records the exact installed commit for the AI SDK dependency.
 
 ## Authentication and security
 
@@ -44,7 +44,7 @@ The native driver implements `describe`, `validate`, `encode_chat`, `decode_chat
 
 ## Tests and live validation
 
-Source offline gate: native client `6/6`, driver `4/4`, aggregate `10/10`. The installed-package gate performs two installs from the lockfile, validates the manifest, and runs a consumer smoke: `1/1`. Live Ollama validation skipped: environment unavailable.
+The offline gate covers native request and stream framing, exact-origin authorization across all adapters, structured output and token caps, and embedding response validation. The installed-package gate performs two installs from the lockfile, validates the manifest, and runs a consumer smoke: `1/1`. Live Ollama validation skipped: environment unavailable.
 
 ## Known limitations
 

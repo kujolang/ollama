@@ -8,6 +8,8 @@ Native Ollama support for Kujo, with an optional normalized Kujo AI SDK integrat
 
 ## Install
 
+The current source requires Kujo 1.6.0 or later. The commands below install the published release.
+
 An operated public package registry is not available yet, so this release is installed from its immutable GitHub tag:
 
 ```sh
@@ -40,7 +42,7 @@ Use an installed model name.
 
 create_client, chat, generate, embed, embeddings, list_models, running_models, show_model, pull, push, create_model, copy_model, delete_model, and version map to native Ollama API endpoints. Native results retain Ollama response data, including messages, tool calls, done, done_reason, counts, timings, and model metadata.
 
-Use create_client with host, timeout, api_key, and transport options. Localhost HTTP is allowed for local development. Remote endpoints must use HTTPS.
+Use create_client with host, timeout, api_key, and transport options. HTTP is enabled for localhost and 127.0.0.1 unless disabled in client configuration. Remote endpoints require HTTPS. Native requests cap the response body at 8 MiB and disable redirects.
 
 ## AI SDK integration
 
@@ -50,11 +52,11 @@ Use ollama_provider for normalized workflows. Use the native API for model lifec
 
 ## Streaming, tools, structured output, embeddings
 
-Native chat streaming is newline-delimited JSON, not OpenAI SSE. client_chat_stream exposes events, output_text, and final. Tool schemas go in tools; JSON or JSON Schema goes in format; reasoning controls go in think; batch embeddings use input arrays.
+Native chat streaming uses newline-delimited JSON. `client_chat_stream` returns `events`, `output_text`, and `final` after the terminal `done` frame. Native calls that return a single JSON object default to `stream: false` for streaming-capable operations. Supply tools through `tools`, JSON or JSON Schema through `format`, thinking controls through `think`, and embedding inputs through `input`. The optional compatibility adapter continues to use SSE at `/v1`. [Ollama chat API](https://docs.ollama.com/api/chat)
 
 ## Authentication and security
 
-Local Ollama sends no Authorization header. https://ollama.com reads OLLAMA_API_KEY when no explicit key is supplied and sends Bearer authentication. Keys are not included in examples or returned error bodies. Custom HTTPS hosts do not receive the key automatically.
+Both native and SDK clients send bearer authentication only to the official `https://ollama.com` origin. The official origin reads `OLLAMA_API_KEY` when the caller supplies no explicit key. Local and custom HTTPS gateways remain unauthenticated. [Ollama authentication](https://docs.ollama.com/api/authentication)
 
 ## Testing and documentation
 

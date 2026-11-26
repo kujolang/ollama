@@ -16,7 +16,7 @@ public_api = true
 notes = "Native Ollama API coverage and the AI SDK driver are versioned early APIs."
 
 [kujo]
-minimum_version = "0.1.0"
+minimum_version = "1.6.0"
 entry = "ollama.kujo"
 sources = ["src", "."]
 includes = ["README.md", "CHANGELOG.md", "docs", "examples", "tests", "AGENTS.md"]
@@ -28,7 +28,7 @@ output = "dist"
 artifacts = []
 
 [dependencies]
-ai-sdk = { source = "github:kujolang/ai-sdk", ref = "v1.1.0" }
+ai-sdk = { source = "github:kujolang/ai-sdk", commit = "f3126dded28102f40d0ddecd50a559105c66f905" }
 
 [dev-dependencies]
 

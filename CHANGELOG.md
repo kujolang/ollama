@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Scope cloud credentials across the native and OpenAI-compatible clients, validate endpoints, disable redirects, and bound native responses.
+- Preserve complete NDJSON tool turns, thinking, usage and embeddings metadata through the pinned SDK. Map standard generation and structured output options to the native request.
+- Require Kujo 1.6.0 or later. Preserve the published release install path.
+
 ## 0.1.11
 
 - Standardized README headings with the native provider inventory.
