@@ -241,8 +241,7 @@ func parse_compatible_sse(chunks, body) {
     if contains(combined,"\r") > 0 { combined = replace(replace(combined,"\r\n","\n"),"\r","\n") }
     blocks := split(combined,"\n\n")
     if len(blocks) > 65536 { return failed }
-    events := range(0,len(blocks))
-    count := 0
+    events := []
     complete := false
     for block in blocks {
         data := ""
@@ -261,10 +260,9 @@ func parse_compatible_sse(chunks, body) {
         parsed := null
         try { parsed := parse_json(data) } except error { return failed }
         if type(parsed) != "dict" { return failed }
-        events[count] = parsed
-        count = count + 1
+        events = push(events,parsed)
     }
-    return {"ok":true,"events":slice(events,0,count),"complete":complete}
+    return {"ok":true,"events":events,"complete":complete}
 }
 
 func decode_compatible_chat(context,field,normalize) {

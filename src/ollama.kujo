@@ -216,18 +216,16 @@ func stream_events(chunks,body) {
     if type(combined) != "string" || byte_length(combined) > 8388608 { return failed }
     lines := split(combined,"\n")
     if len(lines) > 65536 { return failed }
-    events := range(0,len(lines))
-    count := 0
+    events := []
     for raw in lines {
         line := trim(raw)
         if line == "" { continue }
         frame := null
         try { frame := parse_json(line) } except error { return failed }
         if type(frame) != "dict" { return failed }
-        events[count] = frame
-        count = count+1
+        events = append(events,frame)
     }
-    return {"ok":true,"events":slice(events,0,count)}
+    return {"ok":true,"events":events}
 }
 
 func stream_summary(events) {
