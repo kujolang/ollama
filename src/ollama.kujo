@@ -80,6 +80,7 @@ func redact_wire(text, key) {
         data := parse_json(text)
         safe_data := redact_value(data,key)
         if safe_data != data { return to_json(safe_data) }
+        return text
     } except error { }
     encoded_key := to_json(key)
     escaped_key := substring(encoded_key,1,len(encoded_key)-1)

@@ -94,3 +94,12 @@ test "malformed native transport replies produce structured chat and stream fail
         assert_equal(result["message"],"Ollama transport must return a Result.")
     }
 }
+
+test "native error diagnostics preserve unquoted JSON literals" {
+    client := create_client({"host":"https://ollama.com","api_key":"true","transport":func(url,options) {
+        return Ok({"_status":503,"_body":"{\"retry\":true,\"error\":\"unavailable\"}"})
+    }})
+    result := client_chat(client,{})
+    assert_false(result["ok"])
+    assert_true(parse_json(result["error_body"])["retry"])
+}
