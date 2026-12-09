@@ -84,3 +84,13 @@ test "native stream handles body fallback and rejects interrupted or in-band err
     assert_false(parse_stream([7],"")["ok"])
     assert_false(parse_stream([],"not-ndjson")["ok"])
 }
+
+test "malformed native transport replies produce structured chat and stream failures" {
+    client := create_client({"transport":func(url,options) {
+        return {"_status":200,"_body":"{}"}
+    }})
+    for result in [client_chat(client,{}),client_chat_stream(client,{})] {
+        assert_false(result["ok"])
+        assert_equal(result["message"],"Ollama transport must return a Result.")
+    }
+}

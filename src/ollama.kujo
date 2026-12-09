@@ -108,7 +108,9 @@ func request(client,method,path,payload,stream) {
     options := {"method":method,"timeout":timeout,"redirects":"none","max_response_bytes":8388608,"_headers":headers}
     if type(payload) == "dict" && method != "GET" { options["_body"] := to_json(payload) }
     if stream { options["stream"] := true }
-    return transport(host+path,options)
+    result := transport(host+path,options)
+    if type(result) != "result" { return Err("Ollama transport must return a Result.") }
+    return result
 }
 
 func error_message(data,fallback) {
@@ -161,7 +163,6 @@ func call(client,operation,method,path,payload) {
     match request(client,method,path,payload,false) {
         case Ok(response): { return finish_response(operation,response,client) }
         case Err(error): { return failure(operation,0,to_string(error),"",client) }
-        case other: { return failure(operation,0,"Ollama transport must return a Result.","",client) }
     }
 }
 
@@ -278,7 +279,6 @@ func client_stream(client,options) {
             if safe_text != summary["output_text"] || safe_thought != summary["thinking"] { safe_events = [] }
             return {"ok":true,"events":safe_events,"output_text":safe_text,"final":redact_value(summary["final"],key)}
         }
-        case other: { return failure("chat_stream",0,"Ollama transport must return a Result.","",client) }
     }
 }
 
